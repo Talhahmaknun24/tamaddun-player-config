@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Tamaddun Player</title>
+<style>
+  html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}
+  #player,iframe{width:100%;height:100%;border:0;display:block}
+</style>
+</head>
+<body>
+<div id="player"></div>
+<script>
+/*
+ * Tamaddun Player hosted embed page (v1.55).
+ *
+ * Why hosted: YouTube refuses/stalls embeds that arrive with no
+ * real web origin/referrer (error 152/153 family — black screen,
+ * "This video is unavailable"). Serving this page from
+ * https://talhahmaknun24.github.io/tamaddun-player-config/
+ * gives the official embed players a genuine https origin.
+ *
+ * LEGAL: playback is each site's OFFICIAL embed player only
+ * (YouTube IFrame Player API, Vimeo Player SDK, Dailymotion
+ * player). No stream extraction, no downloading, no ad/DRM
+ * bypass. Site ads/subtitles stay the site's.
+ *
+ * Bridge: Android JavascriptInterface "Tamaddun" when present,
+ * plus window.parent.postMessage JSON as a fallback channel.
+ * Commands (called by the app): tpPlay tpPause tpSeek tpRate
+ * tpMute tpLoop tpQuality. Also accepts postMessage commands
+ * {cmd:"tpPlay"} / {cmd:"tpSeek",value:12} etc.
+ */
+(function () {
+  "use strict";
+  var q = new URLSearchParams(location.search);
+  var provider = (q.get("provider") || "youtube").toLowerCase();
+  var id = q.get("id") || "";
+  var start = parseInt(q.get("start") || "0", 10) || 0;
+  var hash = q.get("hash") || "";
+
+  function send(method, args) {
+    try {
+      if (window.Tamaddun && typeof window.Tamaddun[method] === "function") {
+        window.Tamaddun[method].apply(window.Tamaddun, args || []);
+      }
+    } catch (e) { /* bridge gone (page closing) */ }
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(
+          JSON.stringify({ tamaddun: method, args: args || [] }), "*");
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  var player = null;
+
+  // ---- command surface (app calls these) ----
+  window.tpPlay = function () {
+    try {
+      if (!player) return;
+      if (provider === "youtube") player.playVideo();
+      else if (provider === "vimeo") player.play().catch(function () {});
+      else player.play();
+    } catch (e) {}
+  };
+  window.tpPause = function () {
+    try {
+      if (!player) return;
+      if (provider === "youtube") player.pauseVideo();
+      else player.pause();
+    } catch (e) {}
+  };
+  window.tpSeek = function (s) {
+    try {
+      if (!player) return;
+      if (provider === "youtube") player.seekTo(s, true);
+      else if (provider === "vimeo") player.setCurrentTime(s).catch(function () {});
+      else player.seek(s);
+    } catch (e) {}
+  };
+  window.tpRate = function (r) {
+    try {
+      if (!player) return;
+      if (provider === "youtube") player.setPlaybackRate(r);
+      else if (provider === "vimeo") player.setPlaybackRate(r).catch(function () {});
+      else player.playbackRate = r;
+    } catch (e) {}
+  };
+  window.tpMute = function (m) {
+    try {
+      if (!player) return;
+      if (provider === "youtube") {
+        if (m) player.mute();
+        else { player.unMute(); player.setVolume(100); }
+      } else if (provider === "vimeo") {
+        player.setMuted(!!m).catch(function () {});
+        if (!m) player.setVolume(1).catch(function () {});
+      } else {
+        if (player.setMuted) player.setMuted(!!m); else player.muted = !!m;
+        if (!m && player.setVolume) player.setVolume(1);
+      }
+    } catch (e) {}
+  };
+  window.tpLoop = function (l) {
+    try {
+      if (!player) return;
+      if (provider === "vimeo") player.setLoop(!!l).catch(function () {});
+      else if (provider === "dailymotion") player.loop = !!l;
+      // YouTube loop is handled app-side on ENDED.
+    } catch (e) {}
+  };
+  window.tpQuality = function (quality) {
+    try {
+      if (!player) return;
+      if (provider === "youtube") player.setPlaybackQuality(quality);
+      else if (provider === "vimeo" && player.setQuality)
+        player.setQuality(quality).catch(function () {});
+      else if (provider === "dailymotion" && player.setQuality)
+        player.setQuality(quality);
+    } catch (e) {}
+  };
+
+  window.addEventListener("message", function (ev) {
+    try {
+      var d = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
+      if (d && d.cmd && typeof window[d.cmd] === "function") {
+        window[d.cmd](d.value);
+      }
+    } catch (e) { /* not our message */ }
+  });
+
+  function loadScript(src, onload) {
+    var s = document.createElement("script");
+    s.src = src;
+    s.onload = onload || null;
+    s.onerror = function () { send("onError", ["script", src]); };
+    document.head.appendChild(s);
+  }
+
+  // ---- YouTube (official IFrame Player API) ----
+  function initYouTube() {
+    window.onYouTubeIframeAPIReady = function () {
+      var titleSent = false;
+      function report() {
+        if (!player || !player.getCurrentTime) return;
+        try {
+          send("onTime", [player.getCurrentTime() || 0,
+                          player.getDuration() || 0]);
+          send("onMuted", [!!player.isMuted()]);
+          if (!titleSent) {
+            var d = player.getVideoData();
+            if (d && d.title) { titleSent = true; send("onTitle", [d.title]); }
+          }
+        } catch (e) {}
+      }
+      player = new YT.Player("player", {
+        host: "https://www.youtube.com",
+        videoId: id,
+        playerVars: {
+          autoplay: 0, controls: 0, rel: 0, playsinline: 1,
+          modestbranding: 1, enablejsapi: 1,
+          origin: location.origin,
+          widget_referrer: location.href,
+          start: start
+        },
+        events: {
+          onReady: function () {
+            send("onReady", []);
+            report();
+            setInterval(report, 500);
+          },
+          onStateChange: function (e) {
+            send("onStateCode", [e.data]);
+            if (e.data === 1) {
+              try {
+                send("onQualities",
+                     [(player.getAvailableQualityLevels() || []).join(","),
+                      player.getPlaybackQuality() || ""]);
+              } catch (err) {}
+            }
+            report();
+          },
+          onPlaybackQualityChange: function (e) {
+            send("onQualities", ["", e.data]);
+          },
+          onError: function (e) { send("onError", ["" + e.data, ""]); }
+        }
+      });
+    };
+    loadScript("https://www.youtube.com/iframe_api");
+  }
+
+  // ---- Vimeo (official Player SDK) ----
+  function initVimeo() {
+    var iframe = document.createElement("iframe");
+    iframe.id = "player";
+    iframe.setAttribute("allow", "autoplay; fullscreen; picture-in-picture");
+    iframe.setAttribute("allowfullscreen", "");
+    iframe.src = "https://player.vimeo.com/video/" +
+      encodeURIComponent(id) +
+      "?autoplay=0&title=0&byline=0&portrait=0" +
+      (hash ? "&h=" + encodeURIComponent(hash) : "") +
+      (start > 0 ? "#t=" + start + "s" : "");
+    document.body.replaceChild(iframe, document.getElementById("player"));
+    loadScript("https://player.vimeo.com/api/player.js", function () {
+      player = new Vimeo.Player(iframe);
+      player.ready().then(function () {
+        send("onReady", []);
+        player.getVideoTitle().then(function (t) {
+          send("onTitle", [t]);
+        }).catch(function () {});
+        if (player.getQualities) {
+          player.getQualities().then(function (qs) {
+            var ids = [];
+            qs.forEach(function (x) { ids.push(x.id || x.label); });
+            send("onQualities", [ids.join(","), ""]);
+          }).catch(function () {});
+        }
+      }).catch(function (e) {
+        send("onError", ["vimeo", e && e.message ? e.message : ""]);
+      });
+      player.on("play", function () { send("onState", [true, false]); });
+      player.on("pause", function () { send("onState", [false, false]); });
+      player.on("ended", function () { send("onState", [false, true]); });
+      player.on("timeupdate", function (d) {
+        send("onTime", [d.seconds || 0, d.duration || 0]);
+      });
+      player.on("error", function (e) {
+        send("onError", [e.name || "error", e.message || ""]);
+      });
+      setInterval(function () {
+        player.getMuted().then(function (m) {
+          send("onMuted", [!!m]);
+        }).catch(function () {});
+      }, 1000);
+    });
+  }
+
+  // ---- Dailymotion (official player) ----
+  function initDailymotion() {
+    loadScript("https://api.dmcdn.net/all.js", function () {
+      player = DM.player(document.getElementById("player"), {
+        video: id,
+        params: { autoplay: false, mute: true, controls: false, start: start }
+      });
+      player.addEventListener("apiready", function () {
+        send("onReady", []);
+        try {
+          if (player.video && player.video.title)
+            send("onTitle", [player.video.title]);
+        } catch (e) {}
+        try {
+          if (player.qualities)
+            send("onQualities",
+                 [player.qualities.join(","), player.quality || ""]);
+        } catch (e) {}
+      });
+      player.addEventListener("play", function () {
+        send("onState", [true, false]);
+      });
+      player.addEventListener("pause", function () {
+        send("onState", [false, false]);
+      });
+      player.addEventListener("end", function () {
+        send("onState", [false, true]);
+      });
+      player.addEventListener("timeupdate", function () {
+        send("onTime", [player.currentTime || 0, player.duration || 0]);
+      });
+      player.addEventListener("error", function (e) {
+        send("onError", ["dm", e && e.error ? "" + e.error : ""]);
+      });
+      setInterval(function () {
+        try { send("onMuted", [!!player.muted]); } catch (e) {}
+      }, 1000);
+    });
+  }
+
+  if (!id) {
+    send("onError", ["noid", provider]);
+  } else if (provider === "vimeo") {
+    initVimeo();
+  } else if (provider === "dailymotion") {
+    initDailymotion();
+  } else {
+    initYouTube();
+  }
+})();
+</script>
+</body>
+</html>
